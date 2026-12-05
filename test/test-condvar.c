@@ -246,3 +246,53 @@ TEST_IMPL(condvar_5) {
 
   return 0;
 }
+
+typedef struct {
+  uv_mutex_t mutex;
+  uv_cond_t cond;
+  int posted;
+} huge_timeout_state;
+
+static void huge_timeout_signaler(void* arg) {
+  huge_timeout_state* state;
+
+  state = arg;
+  uv_sleep(100);
+  uv_mutex_lock(&state->mutex);
+  state->posted = 1;
+  uv_cond_signal(&state->cond);
+  uv_mutex_unlock(&state->mutex);
+}
+
+/* uv_cond_timedwait: A huge timeout must not wrap around into the past and
+ * time out right away. The wait only ends when the other thread signals.
+ */
+TEST_IMPL(condvar_6) {
+  huge_timeout_state state;
+  uv_thread_t thread;
+  uint64_t start;
+  uint64_t elapsed;
+
+  ASSERT_OK(uv_mutex_init(&state.mutex));
+  ASSERT_OK(uv_cond_init(&state.cond));
+  state.posted = 0;
+
+  uv_mutex_lock(&state.mutex);
+  ASSERT_OK(uv_thread_create(&thread, huge_timeout_signaler, &state));
+
+  start = uv_hrtime();
+  while (state.posted == 0)
+    ASSERT_OK(uv_cond_timedwait(&state.cond, &state.mutex, UINT64_MAX));
+  elapsed = uv_hrtime() - start;
+
+  uv_mutex_unlock(&state.mutex);
+  ASSERT_OK(uv_thread_join(&thread));
+
+  /* The signaler sleeps for 100 ms; allow for timer granularity. */
+  ASSERT_GE(elapsed, 50 * 1000 * 1000);
+
+  uv_cond_destroy(&state.cond);
+  uv_mutex_destroy(&state.mutex);
+
+  return 0;
+}
