@@ -841,6 +841,11 @@ void uv_cond_wait(uv_cond_t* cond, uv_mutex_t* mutex) {
 int uv_cond_timedwait(uv_cond_t* cond, uv_mutex_t* mutex, uint64_t timeout) {
   int r;
   struct timespec ts;
+#if !(defined(__APPLE__) && defined(__MACH__))
+  uint64_t now;
+  uint64_t secs;
+  uint64_t nsecs;
+#endif
 #if defined(__MVS__)
   struct timeval tv;
 #endif
@@ -853,12 +858,26 @@ int uv_cond_timedwait(uv_cond_t* cond, uv_mutex_t* mutex, uint64_t timeout) {
 #if defined(__MVS__)
   if (gettimeofday(&tv, NULL))
     abort();
-  timeout += tv.tv_sec * NANOSEC + tv.tv_usec * 1e3;
+  now = tv.tv_sec * NANOSEC + tv.tv_usec * 1e3;
 #else
-  timeout += uv__hrtime(UV_CLOCK_PRECISE);
+  now = uv__hrtime(UV_CLOCK_PRECISE);
 #endif
-  ts.tv_sec = timeout / NANOSEC;
-  ts.tv_nsec = timeout % NANOSEC;
+  /* Saturate instead of wrapping around: adding a huge timeout to the current
+   * time must not turn the deadline into a point in the past.
+   */
+  if (timeout > UINT64_MAX - now)
+    timeout = UINT64_MAX;
+  else
+    timeout += now;
+  secs = timeout / NANOSEC;
+  nsecs = timeout % NANOSEC;
+  /* Don't let the seconds overflow a 32 bits time_t either. */
+  if (sizeof(ts.tv_sec) < sizeof(secs) && secs > INT32_MAX) {
+    secs = INT32_MAX;
+    nsecs = 0;
+  }
+  ts.tv_sec = secs;
+  ts.tv_nsec = nsecs;
   r = pthread_cond_timedwait(cond, mutex, &ts);
 #endif
 

@@ -532,7 +532,16 @@ void uv_cond_wait(uv_cond_t* cond, uv_mutex_t* mutex) {
 
 
 int uv_cond_timedwait(uv_cond_t* cond, uv_mutex_t* mutex, uint64_t timeout) {
-  if (SleepConditionVariableCS(&cond->cond_var, mutex, (DWORD)(timeout / 1e6)))
+  uint64_t msecs;
+
+  /* Don't truncate to 32 bits: a timeout that doesn't fit in a DWORD would
+   * otherwise turn into a much shorter one. Wait without a time limit instead.
+   */
+  msecs = timeout / 1000000;
+  if (msecs >= INFINITE)
+    msecs = INFINITE;
+
+  if (SleepConditionVariableCS(&cond->cond_var, mutex, (DWORD) msecs))
     return 0;
   if (GetLastError() != ERROR_TIMEOUT)
     abort();
